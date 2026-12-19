@@ -1292,7 +1292,7 @@ export default function App() {
     setFileLoading(true);
     setFileError('');
     api('/api/file', { method: 'PUT', body: JSON.stringify({ projectId: active.id, path: studioFilePath, content }) })
-      .then(() => { setStudioFileContent(content); setSavedFileContent(content); setFileConflict(false); setPage('studio'); setStudioTab('files'); showToast('AI değişikliği kaydedildi · şimdi terminalde doğrulayabilirsin'); })
+      .then(() => { setStudioFileContent(content); setSavedFileContent(content); setFileConflict(false); showToast('AI değişikliği kaydedildi · proje doğrulaması başlıyor'); runProjectChecks(); })
       .catch((err) => setFileError(err.message))
       .finally(() => setFileLoading(false));
   }
