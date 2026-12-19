@@ -10,7 +10,7 @@ import { resolveCommands } from './commands.mjs';
 import { listTools, openInstalledTool } from './tools.mjs';
 import { commandLibrary } from './command-library.mjs';
 import { templates, scaffoldProject, readProjectFile, saveProjectFile, createProjectEntry, inspectProject } from './scaffold.mjs';
-import { aiStatus, configureAi, askAi } from './ai.mjs';
+import { aiStatus, configureAi, askAi, runAiAgent } from './ai.mjs';
 
 const require = createRequire(import.meta.url);
 const PORT = Number(process.env.ISKELE_PORT) || 4317;
@@ -310,6 +310,135 @@ function listDir(folder) {
       if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
       return a.name.localeCompare(b.name, 'tr');
     });
+}
+
+function agentTarget(root, relative) {
+  const raw = String(relative || '');
+  if (!raw || path.isAbsolute(raw) || /^[a-zA-Z]:/.test(raw)) throw new Error('Ajan araçları proje içi göreli yollar ister.');
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  if (parts.some((part) => {
+    const name = part.toLowerCase();
+    return part === '.' || part === '..' || SKIP.has(name) || name === '.git'
+      || (name.startsWith('.env') && !['.env.example', '.env.sample'].includes(name))
+      || ['id_rsa', 'id_ed25519', 'credentials.json'].includes(name)
+      || name.startsWith('secret.') || name.endsWith('.pem') || name.endsWith('.key');
+  })) throw new Error('Gizli bilgi veya korunan dosyalar ajan araçlarıyla okunamaz.');
+  const absolute = path.resolve(root, ...parts);
+  const relativePath = path.relative(path.resolve(root), absolute);
+  if (!relativePath || relativePath.startsWith('..') || path.isAbsolute(relativePath)) throw new Error('Proje kök dizini düzenlenemez.');
+  let cursor = absolute;
+  while (!fs.existsSync(cursor)) cursor = path.dirname(cursor);
+  if (!inside(root, cursor)) throw new Error('Sembolik bağlantı proje klasörünün dışına çıkıyor.');
+  if (fs.existsSync(absolute) && fs.lstatSync(absolute).isSymbolicLink()) throw new Error('Sembolik bağlantıya erişim kapalı.');
+  return absolute;
+}
+
+function agentFileTree(root, start = root) {
+  const base = fs.realpathSync(root);
+  const directory = start === root ? base : agentTarget(base, path.relative(base, start));
+  if (!fs.statSync(directory).isDirectory()) throw new Error('Dosya listesi için klasör seçilmeli.');
+  const output = [];
+  const walk = (folder, depth = 0) => {
+    if (depth > 8 || output.length >= 500) return;
+    let entries;
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (output.length >= 500) break;
+      if (entry.name.startsWith('.') || SKIP.has(entry.name) || entry.isSymbolicLink()) continue;
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else if (entry.isFile()) output.push(path.relative(base, full).replaceAll('\\', '/'));
+    }
+  };
+  walk(directory);
+  return output;
+}
+
+function aiAgentTools(project) {
+  const root = fs.realpathSync(project.path);
+  const getFile = (relative) => readProjectFile(root, agentTarget(root, relative));
+  return {
+    list_project_files: ({ path: folder = '' }) => {
+      const directory = folder ? agentTarget(root, folder) : root;
+      return agentFileTree(root, directory).slice(0, 500);
+    },
+    search_project: ({ query }) => {
+      const needle = String(query || '').toLocaleLowerCase('tr');
+      if (!needle || needle.length > 160) throw new Error('Arama metni 1–160 karakter olmalı.');
+      const found = [];
+      for (const relative of agentFileTree(root).slice(0, 200)) {
+        try {
+          const file = getFile(relative);
+          if (Buffer.byteLength(file.content, 'utf8') > 260_000) continue;
+          file.content.split(/\r?\n/).forEach((line, index) => {
+            if (found.length < 40 && line.toLocaleLowerCase('tr').includes(needle)) found.push({ path: relative, line: index + 1, text: line.slice(0, 300) });
+          });
+        } catch { /* binary or protected file */ }
+        if (found.length >= 40) break;
+      }
+      return found;
+    },
+    read_project_file: ({ path: relative }) => {
+      const file = getFile(relative);
+      if (file.content.length > 30_000) return { path: relative, truncated: true, content: file.content.slice(0, 30_000) };
+      return { path: relative, content: file.content };
+    },
+    write_project_file: ({ path: relative, content }) => {
+      const target = agentTarget(root, relative);
+      const body = String(content ?? '');
+      if (Buffer.byteLength(body, 'utf8') > 2_000_000) throw new Error('Dosya 2 MB sınırını aşıyor.');
+      const parent = path.dirname(target);
+      fs.mkdirSync(parent, { recursive: true });
+      if (!inside(root, parent)) throw new Error('Proje dışına yazma engellendi.');
+      if (fs.existsSync(target)) return saveProjectFile(root, target, body);
+      const entry = createProjectEntry(root, parent, path.basename(target), 'file');
+      return saveProjectFile(root, entry.path, body);
+    },
+    create_project_directory: ({ path: relative }) => {
+      const target = agentTarget(root, relative);
+      fs.mkdirSync(target, { recursive: true });
+      if (!inside(root, target)) throw new Error('Proje dışına klasör oluşturma engellendi.');
+      return { path: path.relative(root, target).replaceAll('\\', '/') };
+    },
+    delete_project_file: ({ path: relative }) => {
+      const target = agentTarget(root, relative);
+      if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error('Yalnızca var olan tek bir dosya silinebilir.');
+      fs.unlinkSync(target);
+      return { deleted: path.relative(root, target).replaceAll('\\', '/') };
+    },
+    get_project_diff: () => new Promise((resolve, reject) => {
+      execFile('git', ['-C', root, 'status', '--short'], { windowsHide: true, timeout: 15000, maxBuffer: 100000 }, (statusError, statusOut, statusErr) => {
+        if (statusError) return reject(new Error(String(statusErr || statusError.message).trim()));
+        execFile('git', ['-C', root, 'diff', '--stat'], { windowsHide: true, timeout: 15000, maxBuffer: 100000 }, (diffError, diffOut, diffErr) => {
+          if (diffError) return reject(new Error(String(diffErr || diffError.message).trim()));
+          resolve({ status: String(statusOut || '').trim(), diff: String(diffOut || '').trim() });
+        });
+      });
+    }),
+    inspect_project: () => inspectProject(root),
+    run_project_check: ({ check }) => runAgentProjectCheck(root, check),
+  };
+}
+
+function runAgentProjectCheck(root, check) {
+  const manifestPath = path.join(root, 'package.json');
+  let scripts = {};
+  if (fs.existsSync(manifestPath)) {
+    try { scripts = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).scripts || {}; } catch { throw new Error('package.json okunamadı.'); }
+  }
+  let executable;
+  let args;
+  if (check === 'test' && fs.existsSync(path.join(root, 'pubspec.yaml'))) { executable = 'flutter'; args = ['test']; }
+  else if (check === 'lint' && fs.existsSync(path.join(root, 'pubspec.yaml'))) { executable = 'flutter'; args = ['analyze']; }
+  else if (check === 'test' && fs.existsSync(path.join(root, 'Cargo.toml'))) { executable = 'cargo'; args = ['test']; }
+  else if (check === 'test' && fs.existsSync(path.join(root, 'go.mod'))) { executable = 'go'; args = ['test', './...']; }
+  else if (scripts[check]) { executable = process.platform === 'win32' ? 'npm.cmd' : 'npm'; args = ['run', check]; }
+  else throw new Error(`Bu projede “${check}” için tanımlı kontrol komutu bulunamadı.`);
+  return new Promise((resolve) => {
+    execFile(executable, args, { cwd: root, windowsHide: true, timeout: 180_000, maxBuffer: 1_500_000, shell: process.platform === 'win32' }, (error, stdout, stderr) => {
+      resolve({ command: `${executable} ${args.join(' ')}`, exitCode: error ? (error.code || error.status || 1) : 0, stdout: String(stdout || '').slice(-30000), stderr: String(stderr || '').slice(-15000), timedOut: error?.killed || false });
+    });
+  });
 }
 
 function sendJson(res, code, data) {
@@ -1157,6 +1286,18 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/ai/configure') {
     const body = await readBody(req);
     sendJson(res, 200, configureAi(body.apiKey, body.model));
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/ai/agent') {
+    const body = await readBody(req);
+    const project = projectById(String(body.projectId || ''));
+    if (!project) {
+      const error = new Error('Kod ajanı için önce bir proje seç.');
+      error.status = 400;
+      throw error;
+    }
+    const result = await runAiAgent({ messages: body.messages, projectName: project.name, projectPath: project.path, tools: aiAgentTools(project) });
+    sendJson(res, 200, result);
     return;
   }
   if (req.method === 'POST' && url.pathname === '/api/ai/chat') {

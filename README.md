@@ -8,7 +8,9 @@ Projelerini, terminallerini ve geliştirme adımlarını tek pencerede bir araya
 
 **Dosyalar ve kod** bölümünde proje ağacından metin dosyası aç, İskele içinde düzenle ve `Ctrl+S` ile kaydet. Yeni dosya ve klasör oluşturabilir, temel proje yapısını denetleyebilir, dış editörde açık dosya değiştiğinde yeniden yükleme uyarısı alabilirsin. Düzenleyici 2 MB'a kadar metin dosyalarını destekler; ikili dosyaları düzenlemez.
 
-**AI rehberi** isteğe bağlıdır ve OpenAI API anahtarı ister. Anahtar yalnızca İskele sunucusu açıkken bellekte tutulur, uygulama kapanınca silinir. Soru gönderildiğinde proje adı/yolu ve açıksa seçili dosya içeriği OpenAI API'ye gönderilir. AI öneri verir; dosyaları kendi başına kaydetmez veya komut çalıştırmaz. Kod taslağı istediğinde yanıtı açık dosyanın editör alanına alıp inceleyebilir, istersen daha sonra kendin kaydedebilirsin. API kullanımı hesabında ücret oluşturabilir.
+**AI kod ajanı** isteğe bağlıdır ve OpenAI API anahtarı ister. Anahtar yalnızca İskele sunucusu açıkken bellekte tutulur, uygulama kapanınca silinir. Atölyede bir proje seçip ajanla görev paylaş: ajan proje dosyalarını listeler ve arar, metin dosyalarını okur/yazar, klasör oluşturur, istenen dosyaları siler, Git farklarını ve proje yapısını inceler, projede tanımlı test/build/lint/typecheck betiklerini çalıştırır. Flutter, Rust ve Go projeleri için test komutlarını da bilir. Komut çıktısı tekrar modele verilir; ajan hataya göre dosyaları düzeltebilir ve kontrolü yeniden çalıştırabilir. Dosya erişimi seçili proje köküyle sınırlıdır; gizli anahtarlar ve bağımlılık klasörleri araçlardan korunur. Test betikleri proje içinden çalıştığı için proje kodunun yan etkileri olabilir. API istekleri hesabında ücret oluşturabilir.
+
+Atölye görünüm ayarlarında yan panelleri daraltıp açabilir ve odak görünümünü değiştirebilirsin. Masaüstünde panel kenarlarını sürükleyerek genişliklerini ayarla; terminal oturumlarını sekme veya ızgara görünümünde aç, ızgarada sürükleyerek sırala ve büyüt.
 
 ## Projeler, Git ve komutlar
 

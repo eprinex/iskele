@@ -188,7 +188,7 @@ function StudioWorkspace({
       <nav className="studio-tabs" aria-label="Atölye bölümleri">
         <button type="button" className={tab === 'create' ? 'selected' : ''} onClick={() => setTab('create')}><b>01</b> Yeni proje</button>
         <button type="button" className={tab === 'files' ? 'selected' : ''} onClick={() => setTab('files')}><b>02</b> Dosyalar ve kod {active ? <span>{active.name}</span> : null}</button>
-        <button type="button" className={tab === 'ai' ? 'selected' : ''} onClick={() => setTab('ai')}><b>03</b> AI rehberi {aiStatus.configured ? <i className="ai-connected">bağlı</i> : null}</button>
+        <button type="button" className={tab === 'ai' ? 'selected' : ''} onClick={() => setTab('ai')}><b>03</b> AI kod ajanı {aiStatus.configured ? <i className="ai-connected">bağlı</i> : null}</button>
       </nav>
 
       {tab === 'create' ? (
@@ -212,17 +212,17 @@ function StudioWorkspace({
             {createEntryOpen ? <form className="new-entry-form" onSubmit={(event) => { event.preventDefault(); onCreateEntry(); }}><div><strong>{entryKind === 'folder' ? 'Yeni klasör' : 'Yeni dosya'}</strong><small>Hedef: {selectedPath || active.path}</small></div><input autoFocus value={entryName} onChange={(event) => setEntryName(event.target.value)} placeholder={entryKind === 'folder' ? 'components' : 'App.tsx'} aria-label="Yeni öğe adı" /><button type="submit" className="btn-primary">Oluştur</button><button type="button" className="btn-ghost" onClick={() => setCreateEntryOpen(false)}>İptal</button>{createError ? <p className="studio-alert error">{createError}</p> : null}</form> : null}
             {projectCheck ? <section className="project-check"><header><div><p className="eyebrow">İSKELE · HIZLI YAPI DENETİMİ</p><h2>{projectCheck.title}</h2></div><span>{projectCheck.checks.filter((item) => item.level === 'issue').length ? 'İncele' : 'Temel yapı hazır'}</span></header><div className="check-list">{projectCheck.checks.map((item, index) => <article className={`check-row ${item.level}`} key={`${item.title}-${index}`}><b>{item.level === 'ok' ? '✓' : item.level === 'issue' ? '!' : '·'}</b><div><strong>{item.title}</strong><p>{item.detail}</p></div></article>)}</div></section> : null}
             <div className="file-editor-wrap">{filePath ? <><div className="editor-file-head"><span>⌘</span><strong>{filePath.split(/[\\/]/).pop()}</strong><code>{filePath}</code>{fileDirty ? <em>Kaydedilmemiş değişiklik</em> : null}</div>{fileError ? <p className="studio-alert error">{fileError}</p> : null}{fileConflict ? <p className="studio-alert warning">Bu dosya başka bir editörde değişti. Yerel düzenlemelerini korudum. <button type="button" onClick={onReloadFile}>Diskteki sürümü yükle</button> veya kendi sürümünü kaydet.</p> : null}<textarea className="code-editor" spellCheck="false" value={fileContent} onChange={(event) => setFileContent(event.target.value)} aria-label="Dosya içeriği" /></> : <div className="studio-empty compact-empty"><span>⌘</span><h2>Kod alanın hazır</h2><p>Soldaki klasör ağacında bir dosyaya tıklayarak aç. Dosyayı İskele içinde düzenleyip <kbd>Ctrl+S</kbd> ile kaydedebilir, yeni dosya ve klasör oluşturabilirsin.</p><div className="editor-capabilities"><span>UTF‑8 metin dosyası</span><span>2 MB’a kadar</span><span>Proje klasörü içinde güvenli düzenleme</span></div></div>}</div>
-            <div className="file-footer"><span>Hızlı yol</span><button type="button" onClick={() => setTab('ai')}>AI rehberine sor ↗</button><span>·</span><button type="button" onClick={() => setTab('create')}>Proje planı</button><span className="file-footer-hint">Kaydedilmemiş dosyada başka dosyaya geçerken uyarılırsın.</span></div>
+            <div className="file-footer"><span>Hızlı yol</span><button type="button" onClick={() => setTab('ai')}>AI kod ajanına sor ↗</button><span>·</span><button type="button" onClick={() => setTab('create')}>Proje planı</button><span className="file-footer-hint">Kaydedilmemiş dosyada başka dosyaya geçerken uyarılırsın.</span></div>
           </>}
         </div>
       ) : null}
 
       {tab === 'ai' ? (
         <div className="ai-workspace">
-          <section className="ai-setup"><div className="ai-setup-copy"><p className="eyebrow">İSKELE AI · İSTEĞE BAĞLI</p><h2>Projene göre konuşan bir geliştirme rehberi</h2><p>Hedefini küçük adımlara böler, hata mesajlarını açıklar, klasör ve kod yapın için öneriler verir. Dosyanı kendiliğinden değiştirmez; değişiklikleri birlikte uygularsın.</p></div><div className="ai-connect"><label className="studio-field"><span>OpenAI API anahtarı</span><input type="password" autoComplete="off" value={aiKey} onChange={(event) => setAiKey(event.target.value)} placeholder={aiStatus.configured ? 'Anahtar kayıtlı · değiştirmek için yenisini gir' : 'sk-…'} /></label><label className="studio-field"><span>Model</span><input value={aiModel} onChange={(event) => setAiModel(event.target.value)} placeholder="gpt-6.2-sol" /></label><button type="button" className="btn-primary" onClick={onConfigureAi}>{aiStatus.configured ? 'Anahtarı güncelle' : 'AI’ı bağla'}</button>{aiStatus.configured ? <button type="button" className="btn-ghost" onClick={() => onConfigureAi(true)}>Bağlantıyı kes</button> : null}<small>Anahtar İskele’nin yerel sunucusunda yalnızca bu çalışma süresince bellekte tutulur; yeniden başlatınca silinir. İstekler OpenAI Responses API’ye gider.</small></div></section>
+          <section className="ai-setup"><div className="ai-setup-copy"><p className="eyebrow">İSKELE AI · İSTEĞE BAĞLI</p><h2>İskele kod ajanı</h2><p>Projeni inceler, dosyalar oluşturup düzenler, testleri çalıştırır ve hataları sonuçlara göre gidermeye çalışır.</p></div><div className="ai-connect"><label className="studio-field"><span>OpenAI API anahtarı</span><input type="password" autoComplete="off" value={aiKey} onChange={(event) => setAiKey(event.target.value)} placeholder={aiStatus.configured ? 'Anahtar kayıtlı · değiştirmek için yenisini gir' : 'sk-…'} /></label><label className="studio-field"><span>Model</span><input value={aiModel} onChange={(event) => setAiModel(event.target.value)} placeholder="gpt-6.2-sol" /></label><button type="button" className="btn-primary" onClick={onConfigureAi}>{aiStatus.configured ? 'Anahtarı güncelle' : 'AI’ı bağla'}</button>{aiStatus.configured ? <button type="button" className="btn-ghost" onClick={() => onConfigureAi(true)}>Bağlantıyı kes</button> : null}<small>Anahtar İskele’nin yerel sunucusunda yalnızca bu çalışma süresince bellekte tutulur; yeniden başlatınca silinir. İstekler OpenAI Responses API’ye gider.</small></div></section>
           <div className="ai-privacy"><b>Paylaşım kontrolü</b><span>Bir mesaj gönderdiğinde yazdığın soru, seçili proje adı/yolu ve varsa açık dosyanın içeriği AI sağlayıcısına gönderilir. Açık dosya gönderilmesini istemiyorsan dosyayı kapat. API kullanım ücreti hesabına yansıyabilir.</span></div>
           {aiNotice ? <p className="studio-alert success">{aiNotice}</p> : null}{aiError ? <p className="studio-alert error">{aiError}</p> : null}
-        <section className="ai-chat"><header><div><span className="ai-avatar">✳</span><div><strong>İskele rehberi</strong><small>{active ? `${active.name} projesine bağlı` : 'Genel geliştirme rehberi'} · Türkçe, adım adım</small></div></div><span>{aiStatus.configured ? `● ${aiStatus.model}` : '○ API anahtarı bekleniyor'}</span></header><div className="ai-messages">{aiMessages.length ? aiMessages.map((message, index) => { const draft = message.role === 'assistant' ? extractCodeBlock(message.content) : ''; return <article key={`${message.role}-${index}`} className={`ai-message ${message.role}`}>{message.role === 'assistant' ? <span className="ai-message-mark">✳</span> : null}<div className="ai-message-body"><p>{message.content}</p>{draft && filePath ? <button type="button" className="ai-apply-draft" onClick={() => onApplyAiDraft(draft)}>Kod taslağını açık dosyaya aktar ↗</button> : null}</div></article>; }) : <div className="ai-welcome"><span>✳</span><h3>İlk adımı beraber atalım</h3><p>Örneğin: “Bu uygulamayı nereden geliştirmeye başlamalıyım?”, “Bu dosyada ne yanlış?” veya bir terminal hatasını yapıştır.</p><div className="ai-suggestions">{['Proje yapımı incele ve sıradaki adımları söyle', 'Bu teknolojiyle ilk ekranı nasıl kurarım?', 'Bu hatayı basitçe açıkla'].map((item) => <button type="button" key={item} onClick={() => setAiInput(item)}>{item} ↗</button>)}</div></div>}</div><form className="ai-compose" onSubmit={(event) => { event.preventDefault(); onSendAi(); }}><textarea value={aiInput} onChange={(event) => setAiInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSendAi(); } }} placeholder={aiStatus.configured ? 'Ne geliştirmek veya anlamak istiyorsun?  (Enter gönderir · Shift+Enter yeni satır)' : 'Önce yukarıdan API anahtarını bağla'} disabled={!aiStatus.configured || aiSending} rows={3} /><button type="submit" className="btn-primary" disabled={!aiStatus.configured || !aiInput.trim() || aiSending}>{aiSending ? 'Düşünüyor…' : 'Gönder ↑'}</button></form><p className="ai-footnote">AI yanıtı öneri niteliğindedir. Taslak editöre yalnız sen aktarınca gelir; diske yazmak için ayrıca kaydet.</p></section>
+        <section className="ai-chat"><header><div><span className="ai-avatar">✳</span><div><strong>İskele kod ajanı</strong><small>{active ? `${active.name} projesine bağlı` : 'Genel geliştirme rehberi'} · Türkçe, adım adım</small></div></div><span>{aiStatus.configured ? `● ${aiStatus.model}` : '○ API anahtarı bekleniyor'}</span></header><div className="ai-messages">{aiMessages.length ? aiMessages.map((message, index) => { const draft = message.role === 'assistant' ? extractCodeBlock(message.content) : ''; return <article key={`${message.role}-${index}`} className={`ai-message ${message.role}`}>{message.role === 'assistant' ? <span className="ai-message-mark">✳</span> : null}<div className="ai-message-body"><p>{message.content}</p>{draft && filePath ? <button type="button" className="ai-apply-draft" onClick={() => onApplyAiDraft(draft)}>Kodu editöre aktar ↗</button> : null}</div></article>; }) : <div className="ai-welcome"><span>✳</span><h3>İlk adımı beraber atalım</h3><p>Örneğin: “Bu uygulamayı nereden geliştirmeye başlamalıyım?”, “Bu dosyada ne yanlış?” veya bir terminal hatasını yapıştır.</p><div className="ai-suggestions">{['Proje yapımı incele ve sıradaki adımları söyle', 'Bu teknolojiyle ilk ekranı nasıl kurarım?', 'Bu hatayı basitçe açıkla'].map((item) => <button type="button" key={item} onClick={() => setAiInput(item)}>{item} ↗</button>)}</div></div>}</div><form className="ai-compose" onSubmit={(event) => { event.preventDefault(); onSendAi(); }}><textarea value={aiInput} onChange={(event) => setAiInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSendAi(); } }} placeholder={aiStatus.configured ? 'Ne geliştirmek veya anlamak istiyorsun?  (Enter gönderir · Shift+Enter yeni satır)' : 'Önce API anahtarını bağla ve bir proje seç'} disabled={!aiStatus.configured || !active || aiSending} rows={3} /><button type="submit" className="btn-primary" disabled={!aiStatus.configured || !active || !aiInput.trim() || aiSending}>{aiSending ? 'Düşünüyor…' : 'Gönder ↑'}</button></form><p className="ai-footnote">AI ajanı seçili projede dosya araçlarını kullanır. Yazma işlemleri proje köküyle sınırlıdır; test çıktıları sohbette görünür.</p></section>
         </div>
       ) : null}
     </section>
@@ -1254,7 +1254,7 @@ export default function App() {
       setAiStatus(result);
       setAiModel(result.model || aiModel);
       setAiKey('');
-      setAiNotice(disconnect ? 'AI bağlantısı kesildi.' : 'AI rehberi bu sunucu oturumu için bağlandı.');
+      setAiNotice(disconnect ? 'AI bağlantısı kesildi.' : 'AI kod ajanı bu sunucu oturumu için bağlandı.');
     } catch (err) {
       setAiError(err.message);
     }
@@ -1263,22 +1263,41 @@ export default function App() {
   async function sendAiMessage() {
     const text = aiInput.trim();
     if (!text || !aiStatus.configured || aiSending) return;
+    if (fileDirty) {
+      if (!window.confirm('Kod ajanı disk üzerindeki proje dosyalarıyla çalışır. Açık dosyadaki kaydedilmemiş değişiklikleri önce kaydedeyim mi?')) return;
+      try {
+        await api('/api/file', { method: 'PUT', body: JSON.stringify({ projectId: active.id, path: studioFilePath, content: studioFileContent }) });
+        setSavedFileContent(studioFileContent);
+        setFileConflict(false);
+      } catch (error) { setAiError(error.message); return; }
+    }
     const nextMessages = [...aiMessages, { role: 'user', content: text }];
     setAiMessages(nextMessages);
     setAiInput('');
     setAiSending(true);
     setAiError('');
     try {
-      const result = await api('/api/ai/chat', {
+      const result = await api('/api/ai/agent', {
         method: 'POST',
         body: JSON.stringify({
           projectId: active?.id || '',
-          filePath: studioFilePath || '',
-          fileContent: fileDirty ? studioFileContent.slice(0, 30000) : undefined,
           messages: nextMessages.slice(-10),
         }),
       });
-      setAiMessages((current) => [...current, { role: 'assistant', content: result.text }]);
+      if (studioFilePath) {
+        try {
+          const fresh = await api(`/api/file?projectId=${encodeURIComponent(active.id)}&path=${encodeURIComponent(studioFilePath)}`);
+          setStudioFileContent(fresh.content);
+          setSavedFileContent(fresh.content);
+        } catch { /* Agent may have deleted or renamed the open file. */ }
+      }
+      refreshTree();
+      const activity = (result.steps || []).map((step) => {
+        const action = ({ list_project_files: 'Dosyaları inceledi', search_project: 'Kod içinde aradı', read_project_file: 'Dosya okudu', write_project_file: 'Dosyayı yazdı', create_project_directory: 'Klasör oluşturdu', delete_project_file: 'Dosyayı sildi', get_project_diff: 'Git farklarını inceledi', inspect_project: 'Proje yapısını kontrol etti', run_project_check: 'Kontrol çalıştırdı' })[step.tool] || step.tool;
+        const output = step.result ? `\n${step.result.slice(0, 1800)}` : '';
+        return `${step.status === 'done' ? '✓' : '!' } ${action}${step.detail ? ` · ${step.detail}` : ''}${step.status === 'error' ? ` · ${step.detail}` : ''}${output}`;
+      }).join('\n');
+      setAiMessages((current) => [...current, { role: 'assistant', content: `${activity ? `İskele araçları\n${activity}\n\n` : ''}${result.text}` }]);
     } catch (err) {
       setAiError(err.message);
     } finally {
