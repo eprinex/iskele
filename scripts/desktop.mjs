@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist', 'index.html');
 const logDir = path.join(os.homedir(), '.iskele');
 const logFile = path.join(logDir, 'desktop.log');
-const appUrl = 'http://127.0.0.1:4317/';
+const appUrl = `http://127.0.0.1:4317/?desktop=${Date.now()}`;
 
 function note(message) {
   try {

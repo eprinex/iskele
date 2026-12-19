@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { WebSocketServer } from 'ws';
 import { resolveCommands } from './commands.mjs';
 import { listTools, openInstalledTool } from './tools.mjs';
+import { commandLibrary } from './command-library.mjs';
+import { templates, scaffoldProject, readProjectFile, saveProjectFile, createProjectEntry, inspectProject } from './scaffold.mjs';
+import { aiStatus, configureAi, askAi } from './ai.mjs';
 
 const require = createRequire(import.meta.url);
 const PORT = Number(process.env.ISKELE_PORT) || 4317;
@@ -18,6 +21,13 @@ const SKIP = new Set([
   'node_modules', '.git', '.dart_tool', '.gradle', 'Pods', '.idea',
   'coverage', '.next', '.nuxt', 'DerivedData', '.fvm', 'dist', 'build',
   'target', 'out', 'ephemeral', '.symlinks', '.plugin_symlinks',
+]);
+const PROJECT_MARKERS = new Set([
+  'package.json', 'pubspec.yaml', 'Cargo.toml', 'go.mod', 'pyproject.toml',
+  'requirements.txt', 'Pipfile', 'composer.json', 'pom.xml', 'build.gradle',
+  'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'package.swift',
+  'tauri.conf.json', 'capacitor.config.ts', 'capacitor.config.json', 'firebase.json',
+  'Dockerfile', 'docker-compose.yml', 'compose.yaml', 'project.godot', 'Gemfile',
 ]);
 
 let pty = null;
@@ -31,6 +41,7 @@ try {
 let projects = loadProjects();
 const sessions = new Map();
 const sockets = new Set();
+let diskProjectCache = { at: 0, projects: [] };
 
 function loadProjects() {
   try {
@@ -101,45 +112,137 @@ function fileUriToPath(uri) {
   return path.normalize(folder.replace(/\//g, path.sep));
 }
 
-function cursorFolders() {
-  const root = path.join(process.env.APPDATA || '', 'Cursor', 'User', 'workspaceStorage');
-  if (!existsDir(root)) return [];
+let editorFolderCache = { at: 0, folders: [] };
+
+function editorFolders(force = false) {
+  if (!force && Date.now() - editorFolderCache.at < 10000) return editorFolderCache.folders;
+  const appData = process.env.APPDATA || '';
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const roots = [
+    ['Cursor', path.join(appData, 'Cursor', 'User', 'workspaceStorage')],
+    ['VS Code', path.join(appData, 'Code', 'User', 'workspaceStorage')],
+    ['VS Code Insiders', path.join(appData, 'Code - Insiders', 'User', 'workspaceStorage')],
+    ['Windsurf', path.join(appData, 'Windsurf', 'User', 'workspaceStorage')],
+    ['Kiro', path.join(appData, 'Kiro', 'User', 'workspaceStorage')],
+    ['Trae', path.join(appData, 'Trae', 'User', 'workspaceStorage')],
+    ['Antigravity', path.join(appData, 'Antigravity', 'User', 'workspaceStorage')],
+    ['VSCodium', path.join(appData, 'VSCodium', 'User', 'workspaceStorage')],
+  ];
+  if (existsDir(localAppData)) {
+    try {
+      for (const entry of fs.readdirSync(localAppData, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const candidate = path.join(localAppData, entry.name, 'User', 'workspaceStorage');
+        if (existsDir(candidate) && !roots.some((item) => item[1].toLowerCase() === candidate.toLowerCase())) roots.push([entry.name, candidate]);
+      }
+    } catch { /* tarama erişilemeyen bir uygulamayla sınırlı kalır */ }
+  }
+  if (existsDir(appData)) {
+    try {
+      for (const entry of fs.readdirSync(appData, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const candidate = path.join(appData, entry.name, 'User', 'workspaceStorage');
+        if (existsDir(candidate) && !roots.some((item) => item[1].toLowerCase() === candidate.toLowerCase())) roots.push([entry.name, candidate]);
+      }
+    } catch { /* tarama erişilemeyen bir uygulamayla sınırlı kalır */ }
+  }
   const found = new Map();
-  let dirs = [];
-  try {
-    dirs = fs.readdirSync(root);
-  } catch {
-    return [];
-  }
-  for (const dir of dirs) {
-    const file = path.join(root, dir, 'workspace.json');
-    let stat;
-    try {
-      stat = fs.statSync(file);
-    } catch {
-      continue;
-    }
-    let json;
-    try {
-      json = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-      continue;
-    }
-    const folder = fileUriToPath(json.folder);
-    if (!folder || !existsDir(folder)) continue;
-    const key = folder.toLowerCase();
-    const prev = found.get(key);
-    if (!prev || prev.seen < stat.mtimeMs) {
-      found.set(key, { path: folder, name: path.basename(folder), seen: stat.mtimeMs });
+  for (const [editor, root] of roots) {
+    if (!existsDir(root)) continue;
+    let dirs = [];
+    try { dirs = fs.readdirSync(root); } catch { continue; }
+    for (const dir of dirs) {
+      const file = path.join(root, dir, 'workspace.json');
+      let stat;
+      try { stat = fs.statSync(file); } catch { continue; }
+      let json;
+      try { json = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
+      const folder = fileUriToPath(json.folder);
+      if (!folder || !existsDir(folder)) continue;
+      const key = folder.toLowerCase();
+      const prev = found.get(key);
+      if (!prev || prev.seen < stat.mtimeMs) found.set(key, { path: folder, name: path.basename(folder), seen: stat.mtimeMs, editors: new Set([...(prev?.editors || []), editor]) });
+      else prev.editors.add(editor);
     }
   }
-  return [...found.values()]
+  const jetbrainsRoot = path.join(appData, 'JetBrains');
+  if (existsDir(jetbrainsRoot)) {
+    try {
+      for (const entry of fs.readdirSync(jetbrainsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const recentFile = path.join(jetbrainsRoot, entry.name, 'options', 'recentProjects.xml');
+        let source = '';
+        try { source = fs.readFileSync(recentFile, 'utf8'); } catch { continue; }
+        const paths = [...source.matchAll(/<option\s+value="([^"]+)"/g)]
+          .map((match) => match[1].replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('$USER_HOME$', os.homedir()))
+          .map((candidate) => candidate.startsWith('file:///') ? fileUriToPath(candidate) : candidate)
+          .filter((candidate) => path.isAbsolute(candidate) && existsDir(candidate));
+        for (const folder of paths) {
+          const key = folder.toLowerCase();
+          const previous = found.get(key);
+          if (previous) previous.editors.add(entry.name);
+          else found.set(key, { path: folder, name: path.basename(folder), seen: 0, editors: new Set([entry.name]) });
+        }
+      }
+    } catch { /* JetBrains yapılandırmasına erişim zorunlu değildir */ }
+  }
+  const folders = [...found.values()]
     .sort((a, b) => b.seen - a.seen)
-    .slice(0, 8)
-    .map(({ path: folder, name }) => ({ path: folder, name }));
+    .slice(0, 100)
+    .map(({ path: folder, name, editors }) => ({ path: folder, name, editors: [...editors] }));
+  editorFolderCache = { at: Date.now(), folders };
+  return folders;
 }
 
-function addProject(folder) {
+function scanDiskProjects() {
+  if (Date.now() - diskProjectCache.at < 20000) return diskProjectCache.projects;
+  const home = os.homedir();
+  const oneDrive = process.env.OneDrive || path.join(home, 'OneDrive');
+  const roots = [
+    path.join(home, 'Projects'), path.join(home, 'source'), path.join(home, 'dev'),
+    path.join(home, 'workspace'), path.join(home, 'Workspace'), path.join(home, 'Documents'),
+    path.join(home, 'Desktop'), path.join(oneDrive, 'Projects'), path.join(oneDrive, 'Desktop'),
+    path.join(oneDrive, 'Documents'), 'C:\\dev',
+  ];
+  const queue = [];
+  const seenDirs = new Set();
+  for (const root of roots) {
+    if (!existsDir(root)) continue;
+    try {
+      const real = fs.realpathSync(root);
+      const key = real.toLowerCase();
+      if (!seenDirs.has(key)) { seenDirs.add(key); queue.push({ folder: real, depth: 0 }); }
+    } catch { /* erişilemeyen kök atlanır */ }
+  }
+  const found = new Map();
+  let queueIndex = 0;
+  let visited = 0;
+  while (queueIndex < queue.length && visited < 12000 && found.size < 1000) {
+    const current = queue[queueIndex++];
+    visited += 1;
+    let entries = [];
+    try { entries = fs.readdirSync(current.folder, { withFileTypes: true }); } catch { continue; }
+    const isProject = entries.some((entry) => PROJECT_MARKERS.has(entry.name.toLowerCase()) || entry.name === '.git');
+    if (isProject) {
+      const key = current.folder.toLowerCase();
+      found.set(key, { name: path.basename(current.folder), path: current.folder, kind: kindOf(current.folder) });
+    }
+    if (current.depth >= 6) continue;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP.has(entry.name)) continue;
+      const child = path.join(current.folder, entry.name);
+      let key;
+      try { key = fs.realpathSync(child).toLowerCase(); } catch { continue; }
+      if (seenDirs.has(key)) continue;
+      seenDirs.add(key);
+      queue.push({ folder: child, depth: current.depth + 1 });
+    }
+  }
+  diskProjectCache = { at: Date.now(), projects: [...found.values()] };
+  return diskProjectCache.projects;
+}
+
+function addProject(folder, persist = true) {
   const resolved = path.resolve(String(folder || '').trim());
   if (!resolved || resolved.includes('"')) {
     const error = new Error('Geçerli bir klasör yolu yaz');
@@ -167,7 +270,7 @@ function addProject(folder) {
     addedAt: Date.now(),
   };
   projects.push(project);
-  saveProjects();
+  if (persist) saveProjects();
   return { project: publicProject(project), existed: false };
 }
 
@@ -197,11 +300,11 @@ function listDir(folder) {
     throw error;
   }
   return listed
-    .filter((entry) => entry.isDirectory() && !SKIP.has(entry.name) && !entry.name.startsWith('.'))
+    .filter((entry) => (entry.isDirectory() || entry.isFile()) && !SKIP.has(entry.name) && !entry.name.startsWith('.'))
     .map((entry) => ({
       name: entry.name,
       path: path.join(folder, entry.name),
-      kind: 'dir',
+      kind: entry.isDirectory() ? 'dir' : 'file',
     }))
     .sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
@@ -219,13 +322,412 @@ function sendJson(res, code, data) {
   res.end(body);
 }
 
+function runGit(folder, args) {
+  return new Promise((resolve, reject) => {
+    const trustedPath = path.resolve(folder).replaceAll('\\', '/');
+    execFile('git', ['-c', `safe.directory=${trustedPath}`, '-C', folder, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+      maxBuffer: 2_000_000,
+    }, (error, stdout, stderr) => {
+      if (error) {
+        error.details = String(stderr || stdout || '').trim();
+        reject(error);
+        return;
+      }
+      resolve(String(stdout || '').trimEnd());
+    });
+  });
+}
+
+function runGh(args, cwd) {
+  return new Promise((resolve, reject) => {
+    execFile('gh', args, {
+      cwd,
+      encoding: 'utf8',
+      windowsHide: true,
+      maxBuffer: 1_000_000,
+    }, (error, stdout, stderr) => {
+      if (error) {
+        error.details = String(stderr || stdout || '').trim();
+        reject(error);
+        return;
+      }
+      resolve(String(stdout || '').trim());
+    });
+  });
+}
+
+async function githubAccount() {
+  try {
+    const raw = await runGh(['api', 'user', '--jq', '{id:.id,login:.login,name:.name}']);
+    const account = JSON.parse(raw);
+    if (!account.login || !Number.isFinite(Number(account.id))) return { installed: true, authenticated: false };
+    return { installed: true, authenticated: true, id: Number(account.id), login: account.login, name: account.name || account.login };
+  } catch (error) {
+    return { installed: error.code !== 'ENOENT', authenticated: false };
+  }
+}
+
+async function ensureProjectGitIdentity(root, account) {
+  const name = await runGit(root, ['config', 'user.name']).catch(() => '');
+  const email = await runGit(root, ['config', 'user.email']).catch(() => '');
+  if (!name) await runGit(root, ['config', '--local', 'user.name', account.name || account.login]);
+  if (!email) await runGit(root, ['config', '--local', 'user.email', `${account.id}+${account.login}@users.noreply.github.com`]);
+}
+
+function cleanRepositoryName(value) {
+  const name = String(value || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 100);
+  if (!name || name === '.' || name === '..') {
+    const error = new Error('GitHub deposu için bir ad yaz.');
+    error.status = 400;
+    throw error;
+  }
+  return name;
+}
+
+async function githubStatus(project) {
+  const account = await githubAccount();
+  let repoNameSuggestion = project?.name ? cleanRepositoryName(project.name) : '';
+  let repoNameCollision = false;
+  if (account.authenticated && repoNameSuggestion) {
+    const checkName = async (name) => {
+      try { await runGh(['api', `repos/${account.login}/${name}`, '--jq', '.full_name']); return true; }
+      catch { return false; }
+    };
+    repoNameCollision = await checkName(repoNameSuggestion);
+    if (repoNameCollision) {
+      const base = `${repoNameSuggestion.slice(0, 90)}-iskele`;
+      repoNameSuggestion = base;
+      let suffix = 2;
+      while (suffix < 20 && await checkName(repoNameSuggestion)) {
+        repoNameSuggestion = `${base.slice(0, 96)}-${suffix}`;
+        suffix += 1;
+      }
+    }
+  }
+  const result = {
+    installed: account.installed,
+    authenticated: account.authenticated,
+    login: account.login || '',
+    name: account.name || '',
+    repoNameSuggestion,
+    repoNameCollision,
+    existingRepository: repoNameCollision ? `${account.login}/${cleanRepositoryName(project.name)}` : '',
+    identityConfigured: false,
+    rootMatchesProject: false,
+  };
+  if (project && existsDir(project.path)) {
+    try {
+      const current = await gitStatus(project);
+      result.rootMatchesProject = Boolean(current.rootMatchesProject);
+      if (current.isRepo && current.rootMatchesProject) {
+        const [name, email] = await Promise.all([
+          runGit(current.root, ['config', 'user.name']).catch(() => ''),
+          runGit(current.root, ['config', 'user.email']).catch(() => ''),
+        ]);
+        result.identityConfigured = Boolean(name && email);
+      }
+    } catch { /* Git status already has its own error display. */ }
+  }
+  return result;
+}
+
+async function publishProjectToGitHub(project, body = {}) {
+  let current = await gitStatus(project);
+  if (!current.gitInstalled) {
+    const error = new Error(current.message);
+    error.status = 400;
+    throw error;
+  }
+  if (!current.isRepo) {
+    await runGit(project.path, ['init', '-b', 'main']);
+    current = await gitStatus(project);
+  }
+  if (!current.rootMatchesProject) {
+    const error = new Error('Git deposu bu proje klasörünün dışında. Yanlış klasörü yayınlamamak için depo kökünü ayrıca seç.');
+    error.status = 400;
+    throw error;
+  }
+  const account = await githubAccount();
+  if (!account.installed) {
+    const error = new Error('GitHub CLI bulunamadı. İskele hesabını bağlamak için GitHub CLI kurulmalı.');
+    error.status = 400;
+    throw error;
+  }
+  if (!account.authenticated) {
+    const error = new Error('Önce GitHub hesabını bağla, sonra tek tıkla yayınlayabilirsin.');
+    error.status = 401;
+    throw error;
+  }
+
+  const repositoryName = cleanRepositoryName(body.repositoryName || project.name);
+  const visibility = body.visibility === 'public' ? 'public' : 'private';
+  const fullName = `${account.login}/${repositoryName}`;
+  let remoteInfo = null;
+  try {
+    remoteInfo = JSON.parse(await runGh(['api', `repos/${fullName}`, '--jq', '{full_name:.full_name,private:.private,size:.size,default_branch:.default_branch}']));
+  } catch { /* Reponun yokluğu oluşturma akışına gider. */ }
+  if (remoteInfo && Number(remoteInfo.size) > 0) {
+    const error = new Error(`GitHub’da ${fullName} deposu zaten dosya içeriyor. İskele uzak geçmişin üzerine yazmaz; başka bir depo adı seç veya önce bu depoyu ayrı olarak eşitle.`);
+    error.status = 409;
+    throw error;
+  }
+
+  // Bind Git's HTTPS credential flow to the already authenticated gh account.
+  await runGh(['auth', 'setup-git', '--hostname', 'github.com']);
+  await ensureProjectGitIdentity(current.root, account);
+
+  await runGit(current.root, ['add', '-A']);
+  current = await gitStatus(project);
+  if (current.stagedCount) {
+    const message = String(body.message || '').trim().slice(0, 200) || `İlk sürüm: ${project.name}`;
+    await runGit(current.root, ['commit', '-m', message]);
+    current = await gitStatus(project);
+  }
+  if (!current.hasCommit) {
+    const error = new Error('Gönderilecek dosya yok; önce projeye bir dosya ekle.');
+    error.status = 400;
+    throw error;
+  }
+
+  const repositoryUrl = `https://github.com/${fullName}.git`;
+  const remoteNames = current.remotes;
+  if (remoteInfo) {
+    if (remoteNames.includes('origin')) await runGit(current.root, ['remote', 'set-url', 'origin', repositoryUrl]);
+    else await runGit(current.root, ['remote', 'add', 'origin', repositoryUrl]);
+  } else {
+    const visibilityFlag = visibility === 'public' ? '--public' : '--private';
+    await runGh(['repo', 'create', fullName, visibilityFlag, '--description', `İskele ile oluşturuldu: ${project.name}`], current.root);
+    const afterCreate = await gitStatus(project);
+    if (afterCreate.remotes.includes('origin')) await runGit(current.root, ['remote', 'set-url', 'origin', repositoryUrl]);
+    else await runGit(current.root, ['remote', 'add', 'origin', repositoryUrl]);
+  }
+
+  const branch = current.branch === '(ayrık HEAD)' ? 'main' : current.branch;
+  if (current.branch === '(ayrık HEAD)') await runGit(current.root, ['switch', '-c', branch]);
+  await runGit(current.root, ['push', '--set-upstream', 'origin', branch]);
+  return {
+    status: await gitStatus(project),
+    account: account.login,
+    repository: fullName,
+    repositoryUrl: `https://github.com/${fullName}`,
+    visibility,
+  };
+}
+
+async function gitStatus(project) {
+  if (!existsDir(project.path)) return { gitInstalled: true, isRepo: false, message: 'Proje klasörü bulunamadı.' };
+  let root;
+  try {
+    root = path.resolve((await runGit(project.path, ['rev-parse', '--show-toplevel'])).trim());
+  } catch (error) {
+    if (error.code === 'ENOENT') return { gitInstalled: false, isRepo: false, message: 'Git bu bilgisayarda kurulu değil veya PATH içinde bulunmuyor.' };
+    return { gitInstalled: true, isRepo: false, message: 'Bu proje Git deposu değil. İstersen burada Git deposu başlatabilirsin.' };
+  }
+  const raw = await runGit(root, ['status', '--porcelain=v1', '--branch', '--untracked-files=all']);
+  const lines = raw.split(/\r?\n/).filter(Boolean);
+  const branchLine = lines.find((line) => line.startsWith('## ')) || '';
+  const branchInfo = branchLine.slice(3);
+  const branch = branchInfo.split('...')[0].replace(/^No commits yet on /, '').trim() || '(ayrık HEAD)';
+  const tracking = branchInfo.includes('...') ? branchInfo.split('...').slice(1)[0].split(' ')[0] : '';
+  const aheadBehind = branchInfo.match(/\[([^\]]+)\]/)?.[1] || '';
+  const ahead = Number(aheadBehind.match(/ahead (\d+)/)?.[1] || 0);
+  const behind = Number(aheadBehind.match(/behind (\d+)/)?.[1] || 0);
+  const changes = lines.filter((line) => !line.startsWith('## ')).map((line) => {
+    const code = line.slice(0, 2);
+    return {
+      code,
+      path: line.slice(3).replace(/^"|"$/g, ''),
+      staged: code !== '??' && code[0] !== ' ',
+      unstaged: code !== '??' && code[1] !== ' ',
+      untracked: code === '??',
+      conflict: code.includes('U') || ['AA', 'DD'].includes(code),
+    };
+  });
+  const remotes = (await runGit(root, ['remote'])).split(/\r?\n/).filter(Boolean);
+  let lastCommit = '';
+  try { lastCommit = await runGit(root, ['log', '-1', '--format=%h%x09%s']); } catch { /* ilk commit henüz yok */ }
+  const repoRoot = fs.realpathSync(root);
+  const rootMatchesProject = repoRoot.toLowerCase() === fs.realpathSync(project.path).toLowerCase();
+  return {
+    gitInstalled: true,
+    isRepo: true,
+    projectPath: project.path,
+    root: repoRoot,
+    rootMatchesProject,
+    branch,
+    tracking,
+    ahead,
+    behind,
+    hasCommit: Boolean(lastCommit),
+    lastCommit,
+    remotes,
+    changes,
+    stagedCount: changes.filter((change) => change.staged).length,
+    unstagedCount: changes.filter((change) => change.unstaged || change.untracked).length,
+    clean: changes.length === 0,
+  };
+}
+
+function gitProject(id) {
+  const project = projects.find((item) => item.id === id);
+  if (!project || !existsDir(project.path)) {
+    const error = new Error('Git işlemi için geçerli bir proje seç');
+    error.status = 400;
+    throw error;
+  }
+  return project;
+}
+
+function projectById(id) {
+  const project = projects.find((item) => item.id === id);
+  if (!project || !existsDir(project.path)) {
+    const error = new Error('Geçerli bir proje seç.');
+    error.status = 400;
+    throw error;
+  }
+  return project;
+}
+
+async function performGitAction(project, action, body = {}) {
+  const current = await gitStatus(project);
+  if (!current.gitInstalled) {
+    const error = new Error(current.message);
+    error.status = 400;
+    throw error;
+  }
+  if (action === 'init') {
+    if (current.isRepo) return current;
+    await runGit(project.path, ['init', '-b', 'main']);
+    return gitStatus(project);
+  }
+  if (!current.isRepo) {
+    const error = new Error(current.message);
+    error.status = 400;
+    throw error;
+  }
+  if (!current.rootMatchesProject) {
+    const error = new Error('Bu klasör üst bir Git deposunun içinde. Yanlışlıkla diğer projeleri eklememek için Git işlemlerini depo köküne eklediğin projede aç.');
+    error.status = 400;
+    throw error;
+  }
+  const root = current.root;
+  if (action === 'stage') await runGit(root, ['add', '-A']);
+  else if (action === 'commit') {
+    const message = String(body.message || '').trim();
+    if (!message || message.length > 200) {
+      const error = new Error('Commit mesajı 1–200 karakter arasında olmalı.');
+      error.status = 400;
+      throw error;
+    }
+    if (!current.stagedCount) {
+      const error = new Error('Commit için önce değişiklikleri hazırla.');
+      error.status = 400;
+      throw error;
+    }
+    const [authorName, authorEmail] = await Promise.all([
+      runGit(root, ['config', 'user.name']).catch(() => ''),
+      runGit(root, ['config', 'user.email']).catch(() => ''),
+    ]);
+    if (!authorName || !authorEmail) {
+      const account = await githubAccount();
+      if (!account.authenticated) {
+        const error = new Error('Commit yazarı ayarlı değil. GitHub hesabını bağla; İskele adı ve gizli e-postayı yalnız bu projeye ayarlasın.');
+        error.status = 400;
+        throw error;
+      }
+      await ensureProjectGitIdentity(root, account);
+    }
+    await runGit(root, ['commit', '-m', message]);
+  } else if (action === 'fetch') {
+    if (!current.remotes.length) {
+      const error = new Error('Bu depoya bağlı bir uzak depo yok. Önce Git remote eklemelisin.');
+      error.status = 400;
+      throw error;
+    }
+    const account = await githubAccount();
+    if (account.authenticated) await runGh(['auth', 'setup-git', '--hostname', 'github.com']);
+    await runGit(root, ['fetch', '--all', '--prune']);
+  } else if (action === 'pull') {
+    if (!current.tracking) {
+      const error = new Error('Bu branch uzak branch’e bağlı değil. Push bölümünden ilk gönderimi ayarla.');
+      error.status = 400;
+      throw error;
+    }
+    if (!current.clean) {
+      const error = new Error('Önce yerel değişiklikleri commit et veya güvenli bir yere kaydet; pull yalnız temiz çalışma ağacında çalışır.');
+      error.status = 400;
+      throw error;
+    }
+    const account = await githubAccount();
+    if (account.authenticated) await runGh(['auth', 'setup-git', '--hostname', 'github.com']);
+    await runGit(root, ['pull', '--ff-only']);
+  } else if (action === 'push') {
+    if (!current.tracking) {
+      const error = new Error('Bu branch için uzak eşleşme yok. “İlk push” ile bir remote seç.');
+      error.status = 400;
+      throw error;
+    }
+    const account = await githubAccount();
+    if (account.authenticated) await runGh(['auth', 'setup-git', '--hostname', 'github.com']);
+    await runGit(root, ['push']);
+  } else if (action === 'publish') {
+    const remote = String(body.remote || '');
+    if (!current.remotes.includes(remote) || !/^[\w.-]+$/.test(remote)) {
+      const error = new Error('Listeden geçerli bir remote seç.');
+      error.status = 400;
+      throw error;
+    }
+    if (!current.hasCommit) {
+      const error = new Error('Önce ilk commit’i oluştur, sonra branch’i remote’a gönderebilirsin.');
+      error.status = 400;
+      throw error;
+    }
+    if (current.branch === '(ayrık HEAD)') {
+      const error = new Error('Ayrık HEAD durumunda push yapılamaz. Önce bir branch seç.');
+      error.status = 400;
+      throw error;
+    }
+    const account = await githubAccount();
+    if (account.authenticated) await runGh(['auth', 'setup-git', '--hostname', 'github.com']);
+    await runGit(root, ['push', '--set-upstream', remote, current.branch]);
+  } else if (action === 'remote-add') {
+    const name = String(body.remoteName || '').trim();
+    const url = String(body.remoteUrl || '').trim();
+    const validUrl = /^(https:\/\/[^\s@]+|ssh:\/\/[^\s]+|git@[^:\s]+:[^\s]+|file:\/\/[^\s]+)$/i.test(url);
+    if (!/^[\w.-]{1,50}$/.test(name) || !validUrl) {
+      const error = new Error('Remote adı ve HTTPS, SSH veya file:// biçiminde geçerli depo adresi gir. HTTPS adresinde kullanıcı/parola kullanma.');
+      error.status = 400;
+      throw error;
+    }
+    if (current.remotes.includes(name)) {
+      const error = new Error(`“${name}” adlı remote zaten var.`);
+      error.status = 400;
+      throw error;
+    }
+    await runGit(root, ['remote', 'add', name, url]);
+  } else {
+    const error = new Error('Bilinmeyen Git işlemi');
+    error.status = 400;
+    throw error;
+  }
+  return gitStatus(project);
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 1_000_000) {
+      if (size > 3_000_000) {
         reject(new Error('İstek çok büyük'));
         req.destroy();
         return;
@@ -565,13 +1067,142 @@ async function handle(req, res) {
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/cursor-folders') {
-    sendJson(res, 200, { folders: cursorFolders() });
+    sendJson(res, 200, { folders: editorFolders() });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/editor-projects') {
+    sendJson(res, 200, { folders: editorFolders(url.searchParams.get('fresh') === '1') });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/discover-projects') {
+    const query = (url.searchParams.get('q') || '').trim().toLocaleLowerCase('tr');
+    if (query.length < 2) {
+      sendJson(res, 200, { projects: [] });
+      return;
+    }
+    const matches = scanDiskProjects()
+      .filter((project) => `${project.name} ${project.path} ${project.kind}`.toLocaleLowerCase('tr').includes(query))
+      .sort((a, b) => {
+        const aName = a.name.toLocaleLowerCase('tr');
+        const bName = b.name.toLocaleLowerCase('tr');
+        const aRank = aName === query ? 0 : aName.startsWith(query) ? 1 : 2;
+        const bRank = bName === query ? 0 : bName.startsWith(query) ? 1 : 2;
+        return aRank - bRank || a.name.localeCompare(b.name, 'tr');
+      })
+      .slice(0, 50);
+    sendJson(res, 200, { projects: matches });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/catalog') {
+    sendJson(res, 200, { platforms: commandLibrary });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/git/status') {
+    const project = gitProject(url.searchParams.get('projectId') || '');
+    sendJson(res, 200, { status: await gitStatus(project) });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/github/status') {
+    const projectId = url.searchParams.get('projectId') || '';
+    const project = projectId ? projectById(projectId) : null;
+    sendJson(res, 200, await githubStatus(project));
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/github/publish') {
+    const body = await readBody(req);
+    const project = projectById(String(body.projectId || ''));
+    sendJson(res, 200, await publishProjectToGitHub(project, body));
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/studio/templates') {
+    const home = os.homedir();
+    const preferred = path.join(home, 'Projects');
+    sendJson(res, 200, { templates, defaultParent: existsDir(preferred) ? preferred : home });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/scaffold') {
+    const body = await readBody(req);
+    const created = await scaffoldProject(body);
+    const added = addProject(created.path);
+    sendJson(res, 200, { ...created, project: added.project, existed: added.existed, projects: projects.map(publicProject) });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/project/inspect') {
+    const project = projectById(url.searchParams.get('projectId') || '');
+    sendJson(res, 200, inspectProject(project.path));
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/file') {
+    const project = projectById(url.searchParams.get('projectId') || '');
+    const filePath = url.searchParams.get('path') || '';
+    sendJson(res, 200, readProjectFile(project.path, filePath));
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/file') {
+    const body = await readBody(req);
+    const project = projectById(String(body.projectId || ''));
+    sendJson(res, 200, createProjectEntry(project.path, String(body.parentPath || project.path), body.name, body.kind));
+    return;
+  }
+  if (req.method === 'PUT' && url.pathname === '/api/file') {
+    const body = await readBody(req);
+    const project = projectById(String(body.projectId || ''));
+    sendJson(res, 200, saveProjectFile(project.path, String(body.path || ''), body.content));
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/ai/status') {
+    sendJson(res, 200, aiStatus());
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/ai/configure') {
+    const body = await readBody(req);
+    sendJson(res, 200, configureAi(body.apiKey, body.model));
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/ai/chat') {
+    const body = await readBody(req);
+    const project = body.projectId ? projects.find((item) => item.id === String(body.projectId)) : null;
+    if (body.projectId && !project) {
+      const error = new Error('Seçilen proje bulunamadı.');
+      error.status = 400;
+      throw error;
+    }
+    const file = project && body.filePath ? readProjectFile(project.path, String(body.filePath)) : null;
+    const answer = await askAi({
+      messages: body.messages,
+      projectName: project?.name,
+      projectPath: project?.path,
+      filePath: file?.path,
+      fileContent: typeof body.fileContent === 'string' ? body.fileContent.slice(0, 30000) : file?.content,
+    });
+    sendJson(res, 200, answer);
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/git/action') {
+    const body = await readBody(req);
+    const project = gitProject(String(body.projectId || ''));
+    sendJson(res, 200, { status: await performGitAction(project, String(body.action || ''), body) });
     return;
   }
   if (req.method === 'POST' && url.pathname === '/api/projects') {
     const body = await readBody(req);
     const result = addProject(body.path);
     sendJson(res, 200, { ...result, projects: projects.map(publicProject) });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/projects/import') {
+    const body = await readBody(req);
+    const paths = Array.isArray(body.paths) ? body.paths.slice(0, 100) : [];
+    const imported = [];
+    const rejected = [];
+    for (const folder of paths) {
+      try {
+        const result = addProject(folder, false);
+        imported.push({ path: folder, existed: result.existed });
+      } catch (error) { rejected.push({ path: folder, message: error.message }); }
+    }
+    if (imported.some((item) => !item.existed)) saveProjects();
+    sendJson(res, 200, { imported, rejected, projects: projects.map(publicProject) });
     return;
   }
   if (req.method === 'POST' && url.pathname === '/api/pick-folder') {

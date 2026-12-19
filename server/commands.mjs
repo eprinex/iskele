@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const FLUTTER_PLATFORMS = new Set(['android', 'ios', 'linux', 'macos', 'windows', 'web']);
-const RANK = ['flutter', 'expo', 'capacitor', 'next', 'django', 'dotnet', 'rust', 'go', 'gradle', 'node', 'python', 'firebase', 'docker'];
+const RANK = ['browser-app', 'electron', 'chrome-extension', 'chrome-theme', 'flutter', 'expo', 'capacitor', 'next', 'django', 'dotnet', 'rust', 'go', 'gradle', 'node', 'python', 'firebase', 'docker'];
+const SCAN_SKIP = new Set(['node_modules', '.git', '.dart_tool', '.gradle', 'Pods', 'build', 'dist', 'coverage', '.next', '.nuxt', 'target', 'out', 'vendor']);
 
 const SCRIPT_ABOUT = {
   dev: 'Geliştirme sunucusunu açar. Dosya kaydedilince sayfa yenilenir.',
@@ -26,6 +27,19 @@ function readPkg(folder) {
   }
 }
 
+function readJson(folder, name) {
+  try { return JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')); } catch { return null; }
+}
+
+function isElectronProject(folder, pkg = readPkg(folder)) {
+  if (dep(pkg, 'electron')) return true;
+  if (!pkg?.main || path.isAbsolute(pkg.main) || pkg.main.split(/[\\/]/).includes('..')) return false;
+  try {
+    const source = fs.readFileSync(path.join(folder, pkg.main), 'utf8').slice(0, 30000);
+    return /require\s*\(\s*['"]electron['"]\s*\)|from\s+['"]electron['"]/.test(source);
+  } catch { return false; }
+}
+
 function dep(pkg, name) {
   if (!pkg) return false;
   return Boolean(pkg.dependencies?.[name] || pkg.devDependencies?.[name]);
@@ -37,6 +51,24 @@ function hasExt(folder, ext) {
   } catch {
     return false;
   }
+}
+
+function commandAvailable(command) {
+  const suffixes = process.platform === 'win32' ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';') : [''];
+  for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    for (const suffix of suffixes) {
+      const candidate = path.join(dir.replace(/^"|"$/g, ''), `${command}${suffix}`);
+      try { if (fs.statSync(candidate).isFile()) return true; } catch { /* PATH girdisi yok */ }
+    }
+  }
+  return false;
+}
+
+function pythonPrefix() {
+  if (commandAvailable('python')) return 'python';
+  if (commandAvailable('py')) return 'py -3';
+  if (commandAvailable('python3')) return 'python3';
+  return '';
 }
 
 function cmd(id, label, command, about, group) {
@@ -138,6 +170,44 @@ function catalog(kind, folder) {
       ],
     };
   }
+  if (kind === 'browser-app') {
+    return {
+      title: 'Canlı Tarayıcı',
+      commands: [
+        cmd('browser-launch', 'Chromium ve eklentileri başlat', '.\\baslat.cmd', 'Windows ayarlarıyla Chromium’u açar, chrome-ext ve chrome-theme klasörlerini yükler.', 'Tarayıcı'),
+        cmd('browser-setup', 'Kurulumu hazırla', '.\\kur.cmd', 'Chromium yolu ve proje yapılandırmasını hazırlar. İlk kurulumda çalıştırılır.', 'Tarayıcı'),
+        cmd('browser-git-status', 'Değişiklikleri gör', 'git status --short', 'Projedeki değiştirilmiş ve yeni dosyaları listeler.', 'Tarayıcı'),
+      ],
+    };
+  }
+  if (kind === 'electron') {
+    return {
+      title: 'Electron',
+      commands: [
+        cmd('electron-install', 'Electron bağımlılığını kur', 'npm install --save-dev electron', 'Electron’u bu alt projenin geliştirme bağımlılığına ekler.', 'Electron'),
+        cmd('electron-run', 'Masaüstü uygulamasını başlat', 'npm exec -- electron .', 'Electron kurulduktan sonra electron-app klasöründe masaüstü penceresini açar.', 'Electron'),
+      ],
+    };
+  }
+  if (kind === 'chrome-extension') {
+    return {
+      title: 'Chrome eklentisi',
+      commands: [
+        cmd('extension-launch', 'Eklentiyle Chromium’u aç', '..\\baslat.cmd', 'Üst klasördeki başlatıcı Chromium profilini açar ve eklentiyi yükler.', 'Chrome eklentisi'),
+        cmd('extension-lint', 'Manifest ve eklentiyi denetle', 'npx web-ext lint --source-dir .', 'WebExtension manifestini ve bilinen uyumluluk sorunlarını tarar; ilk kullanımda web-ext paketi indirilebilir.', 'Chrome eklentisi'),
+        cmd('extension-status', 'Değişiklikleri gör', 'git status --short', 'Eklenti dosyalarındaki Git değişikliklerini listeler.', 'Chrome eklentisi'),
+      ],
+    };
+  }
+  if (kind === 'chrome-theme') {
+    return {
+      title: 'Chrome teması',
+      commands: [
+        cmd('theme-launch', 'Temayla Chromium’u aç', '..\\baslat.cmd', 'Üst klasördeki başlatıcı temayı ve eklentileri Chromium’a yükler.', 'Chrome teması'),
+        cmd('theme-status', 'Değişiklikleri gör', 'git status --short', 'Tema dosyalarındaki Git değişikliklerini listeler.', 'Chrome teması'),
+      ],
+    };
+  }
   if (kind === 'next' || kind === 'node') {
     const title = kind === 'next' ? 'Next.js' : 'Node';
     const prefer = kind === 'next'
@@ -146,6 +216,13 @@ function catalog(kind, folder) {
     const all = scriptCommands(pkg, title);
     const rank = new Map(prefer.map((name, index) => [name, index]));
     all.sort((a, b) => (rank.get(a.label) ?? 50) - (rank.get(b.label) ?? 50));
+    if (kind === 'node' && all.length === 0) {
+      all.push(
+        cmd('node-version', 'Node sürümünü gör', 'node --version', 'Kurulu Node.js çalışma zamanının sürümünü gösterir.', 'Node'),
+        cmd('npm-version', 'npm sürümünü gör', 'npm --version', 'Kurulu npm paket yöneticisinin sürümünü gösterir.', 'Node'),
+        cmd('npm-package-info', 'Paket bilgisi', 'npm pkg get name version', 'package.json içindeki proje adı ve sürümünü gösterir.', 'Node'),
+      );
+    }
     return { title, commands: all };
   }
   if (kind === 'django') {
@@ -162,19 +239,24 @@ function catalog(kind, folder) {
     };
   }
   if (kind === 'python') {
+    const python = pythonPrefix();
+    if (!python) return { title: 'Python', commands: [] };
     const commands = [
-      cmd('py-venv', 'venv', 'python -m venv .venv', 'Bu klasörde bir Python sanal ortamı oluşturur.', 'Python'),
+      cmd('py-venv', 'venv', `${python} -m venv .venv`, 'Bu klasörde bir Python sanal ortamı oluşturur.', 'Python'),
     ];
     if (exists(folder, 'requirements.txt')) {
-      commands.push(cmd('py-pip', 'pip install', 'python -m pip install -r requirements.txt', 'requirements.txt içindeki paketleri kurar.', 'Python'));
+      commands.push(cmd('py-pip', 'pip install', `${python} -m pip install -r requirements.txt`, 'requirements.txt içindeki paketleri kurar.', 'Python'));
     }
     if (exists(folder, 'pyproject.toml')) {
       commands.push(cmd('py-pip-e', 'pip install .', 'python -m pip install -e .', 'Projeyi düzenlenebilir kipte kurar.', 'Python'));
     }
-    commands.push(
-      cmd('py-test', 'pytest', 'python -m pytest', 'pytest ile testleri çalıştırır.', 'Python'),
-      cmd('py-compile', 'compile', 'python -m compileall .', 'Python dosyalarını derleyerek sözdizimi hatalarını arar.', 'Python'),
-    );
+    const requirementText = ['requirements.txt', 'pyproject.toml', 'setup.cfg'].map((name) => {
+      try { return fs.readFileSync(path.join(folder, name), 'utf8'); } catch { return ''; }
+    }).join('\n');
+    const hasTests = exists(folder, 'pytest.ini') || /pytest/i.test(requirementText);
+    if (hasTests) commands.push(cmd('py-test', 'pytest', `${python} -m pytest`, 'Python testlerini çalıştırır; pytest proje bağımlılıklarında veya ayarlarında bulundu.', 'Python'));
+    if (exists(folder, 'tarayici.py')) commands.push(cmd('py-browser-start', 'Tarayıcı betiğini çalıştır', `${python} tarayici.py`, 'tarayici.py betiğini başlatır. Bu betik Linux Chromium yollarını bekler; Windows başlatıcısı için .\\baslat.cmd kullan.', 'Python'));
+    if (exists(folder, 'pyproject.toml') || exists(folder, 'requirements.txt')) commands.push(cmd('py-compile', 'Python dosyalarını denetle', `${python} -m compileall .`, 'Python dosyalarını derleyerek sözdizimi hatalarını tarar.', 'Python'));
     return { title: 'Python', commands };
   }
   if (kind === 'go') {
@@ -269,6 +351,11 @@ function catalog(kind, folder) {
 function detectKinds(folder) {
   const pkg = readPkg(folder);
   const kinds = [];
+  const manifest = readJson(folder, 'manifest.json');
+  if (exists(folder, 'baslat.cmd') && exists(folder, 'chrome-ext/manifest.json')) kinds.push('browser-app');
+  if (manifest?.theme) kinds.push('chrome-theme');
+  else if (manifest?.manifest_version) kinds.push('chrome-extension');
+  if (isElectronProject(folder, pkg)) kinds.push('electron');
   if (exists(folder, 'pubspec.yaml')) kinds.push('flutter');
   if (dep(pkg, 'expo') || exists(folder, 'app.json') && dep(pkg, 'expo')) kinds.push('expo');
   if (['capacitor.config.ts', 'capacitor.config.json', 'capacitor.config.js'].some((name) => exists(folder, name))) kinds.push('capacitor');
@@ -283,6 +370,30 @@ function detectKinds(folder) {
   if (exists(folder, 'firebase.json')) kinds.push('firebase');
   if (['Dockerfile', 'compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'].some((name) => exists(folder, name))) kinds.push('docker');
   return kinds;
+}
+
+function scanProjectFolders(root) {
+  const queue = [{ folder: path.resolve(root), depth: 0 }];
+  const seen = new Set([path.resolve(root).toLowerCase()]);
+  const found = [];
+  let index = 0;
+  while (index < queue.length && index < 500) {
+    const current = queue[index++];
+    const kinds = detectKinds(current.folder);
+    if (kinds.length) found.push({ folder: current.folder, kinds, depth: current.depth });
+    if (current.depth >= 3) continue;
+    let entries = [];
+    try { entries = fs.readdirSync(current.folder, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || SCAN_SKIP.has(entry.name)) continue;
+      const child = path.join(current.folder, entry.name);
+      const key = path.resolve(child).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push({ folder: child, depth: current.depth + 1 });
+    }
+  }
+  return found;
 }
 
 function samePath(a, b) {
@@ -319,9 +430,16 @@ function walk(projectRoot, selected) {
 
 export function resolveCommands(projectRoot, selected) {
   const found = walk(projectRoot, selected);
-  const ranked = RANK.filter((kind) => found.kinds.includes(kind));
+  const projectFolders = scanProjectFolders(projectRoot);
+  if (!projectFolders.some((item) => samePath(item.folder, found.folder)) && found.kinds.length) {
+    projectFolders.push({ folder: found.folder, kinds: found.kinds, depth: 0 });
+  }
+  const packs = projectFolders.flatMap((item) => RANK
+    .filter((kind) => item.kinds.includes(kind))
+    .map((kind) => ({ kind, folder: item.folder, depth: item.depth, ...catalog(kind, item.folder) })))
+    .sort((a, b) => RANK.indexOf(a.kind) - RANK.indexOf(b.kind) || a.depth - b.depth);
   const folderName = path.basename(found.folder) || found.folder;
-  if (!ranked.length) {
+  if (!packs.length) {
     return {
       cwd: found.folder,
       folderName,
@@ -332,24 +450,32 @@ export function resolveCommands(projectRoot, selected) {
       more: [],
     };
   }
-  const packs = ranked.map((kind) => ({ kind, ...catalog(kind, found.folder) }));
   const main = packs[0];
-  const primary = main.commands.slice(0, 4).map((item) => ({ ...item, group: item.group || main.title }));
+  const formatCommand = (pack, item) => {
+    const subpath = path.relative(projectRoot, pack.folder);
+    const location = subpath && subpath !== '.' ? ` · ${subpath}` : '';
+    return { ...item, cwd: pack.folder, group: `${item.group || pack.title}${location}` };
+  };
+  const primary = main.commands.slice(0, 4).map((item) => formatCommand(main, item));
   const more = [];
-  const seen = new Set(primary.map((item) => item.command));
+  const seen = new Set(primary.map((item) => `${item.command}\0${item.cwd}`));
   for (const pack of packs) {
     for (const item of pack.commands) {
-      if (seen.has(item.command)) continue;
-      seen.add(item.command);
-      more.push({ ...item, group: item.group || pack.title });
+      const command = formatCommand(pack, item);
+      const key = `${command.command}\0${command.cwd}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      more.push(command);
     }
   }
+  const detectedTitles = [...new Set(packs.filter((pack) => pack.commands.length).map((pack) => pack.title))];
+  const pythonMissing = packs.some((pack) => pack.kind === 'python' && pack.commands.length === 0);
   return {
     cwd: found.folder,
     folderName,
     kind: main.kind,
     title: main.title,
-    summary: `${main.title}. Komutlar ${folderName} klasöründe çalışır.`,
+    summary: `${detectedTitles.join(' · ')} algılandı.${pythonMissing ? ' Python proje dosyaları bulundu ama Python çalışma zamanı PATH içinde yok.' : ''} Komutlar ilgili alt proje klasöründe çalışır.`,
     primary,
     more,
   };
