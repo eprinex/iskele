@@ -172,7 +172,7 @@ function StudioWorkspace({
   active, tab, setTab, templates, templateId, setTemplateId, projectName, setProjectName,
   goal, setGoal, targetPlatform, setTargetPlatform, parentPath, setParentPath,
   scaffolding, scaffoldError, scaffoldNotice, onScaffold, selectedPath, filePath, fileContent,
-  setFileContent, fileDirty, fileLoading, fileError, onSave, onNewEntry,
+  setFileContent, fileDirty, fileLoading, fileError, onSave, onRunChecks, onNewEntry,
   createEntryOpen, setCreateEntryOpen, entryName, setEntryName, entryKind,
   setEntryKind, createError, onCreateEntry, fileConflict, onReloadFile, aiStatus, aiKey, setAiKey,
   aiModel, setAiModel, aiNotice, aiError, onConfigureAi, aiMessages,
@@ -206,6 +206,7 @@ function StudioWorkspace({
 
       {tab === 'files' ? (
         <div className="studio-file-workspace">
+          {active && !active.missing ? <button type="button" className="project-check-action" onClick={onRunChecks}>▶  Proje testlerini / kontrolünü çalıştır</button> : null}
           {!active || active.missing ? <div className="studio-empty"><span>⌘</span><h2>Önce bir proje aç</h2><p>Proje sihirbazından yeni proje oluştur veya sol listeden mevcut projeni seç. Sonra klasör ağacından bir dosyaya tıkla.</p><button type="button" className="btn-primary" onClick={() => setTab('create')}>Proje sihirbazını aç</button></div> : <>
               <div className="file-toolbar"><div><span className="studio-live-dot" /><strong>{active.name}</strong><code>{active.path}</code></div><div><button type="button" className="btn-ghost" onClick={() => onInspectProject()} title="Proje yapısını ve önemli başlangıç dosyalarını kontrol et">{checkingProject ? 'Kontrol ediliyor…' : 'Proje yapısını kontrol et'}</button><button type="button" className="btn-ghost" onClick={() => onNewEntry('file')}>＋ Dosya</button><button type="button" className="btn-ghost" onClick={() => onNewEntry('folder')}>＋ Klasör</button><button type="button" className="btn-primary" disabled={!fileDirty || fileLoading} onClick={onSave}>{fileLoading ? 'Kaydediliyor…' : fileDirty ? 'Kaydet  Ctrl+S' : 'Kaydedildi'}</button></div></div>
             {createEntryOpen ? <form className="new-entry-form" onSubmit={(event) => { event.preventDefault(); onCreateEntry(); }}><div><strong>{entryKind === 'folder' ? 'Yeni klasör' : 'Yeni dosya'}</strong><small>Hedef: {selectedPath || active.path}</small></div><input autoFocus value={entryName} onChange={(event) => setEntryName(event.target.value)} placeholder={entryKind === 'folder' ? 'components' : 'App.tsx'} aria-label="Yeni öğe adı" /><button type="submit" className="btn-primary">Oluştur</button><button type="button" className="btn-ghost" onClick={() => setCreateEntryOpen(false)}>İptal</button>{createError ? <p className="studio-alert error">{createError}</p> : null}</form> : null}
@@ -228,7 +229,7 @@ function StudioWorkspace({
   );
 }
 
-function TerminalPane({ session, active, epoch, onReady, onInput, onResize, onCopy, className = '', onMaximize }) {
+function TerminalPane({ session, active, epoch, onReady, onInput, onResize, onCopy, className = '', onMaximize, onDropSession }) {
   const hostRef = useRef(null);
   const onReadyRef = useRef(onReady);
   const onInputRef = useRef(onInput);
@@ -316,7 +317,7 @@ function TerminalPane({ session, active, epoch, onReady, onInput, onResize, onCo
     return () => cancelAnimationFrame(frame);
   }, [active]);
 
-  return <div ref={hostRef} className={`term-host ${active ? 'active' : ''} ${className}`}><button type="button" className="terminal-pop" onClick={onMaximize}>{className ? 'Geri küçült' : 'Büyüt'}</button></div>;
+  return <div ref={hostRef} className={`term-host ${active ? 'active' : ''} ${className}`} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const id = event.dataTransfer.getData('text/session-id'); if (id && id !== session.id) onDropSession(id, session.id); }}><button type="button" className="terminal-drag" draggable onDragStart={(event) => event.dataTransfer.setData('text/session-id', session.id)} title="Terminali taşımak için sürükle">⠿ {session.command || session.cwd.split(/[\\/]/).pop()}</button><button type="button" className="terminal-pop" onClick={onMaximize}>{className ? 'Geri küçült' : 'Büyüt'}</button></div>;
 }
 
 function GitWorkspace({ active, status, loading, busy, error, notice, message, setMessage, remote, setRemote, remoteName, setRemoteName, remoteUrl, setRemoteUrl, github, githubLoading, repositoryName, setRepositoryName, visibility, setVisibility, onRefresh, onRefreshGitHub, onConnectGitHub, onPublishGitHub, onAction }) {
@@ -405,7 +406,37 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(() => ({ projects: false, tree: false, inspector: false }));
   const [terminalLayout, setTerminalLayout] = useState(() => localStorage.getItem('iskele-terminal-layout') || 'tabs');
   const [terminalMaximized, setTerminalMaximized] = useState(null);
+  const [terminalOrder, setTerminalOrder] = useState(() => { try { return JSON.parse(localStorage.getItem('iskele-terminal-order') || '[]'); } catch { return []; } });
+  const reorderTerminals = (from, to) => setTerminalOrder((current) => {
+    const ids = [...new Set([...current, ...sessions.map((session) => session.id)])];
+    const next = ids.filter((id) => id !== from);
+    next.splice(Math.max(0, next.indexOf(to)), 0, from);
+    localStorage.setItem('iskele-terminal-order', JSON.stringify(next));
+    return next;
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [panelWidths, setPanelWidths] = useState(() => { try { return { projects: 240, tree: 272, inspector: 312, ...JSON.parse(localStorage.getItem('iskele-panel-widths') || '{}') }; } catch { return { projects: 240, tree: 272, inspector: 312 }; } });
+  const panelDrag = useRef(null);
+  const beginPanelResize = (event, name) => {
+    if (window.innerWidth <= 950) return;
+    event.preventDefault();
+    panelDrag.current = { name, startX: event.clientX, width: panelWidths[name] };
+    const move = (next) => {
+      if (!panelDrag.current) return;
+      const { name: target, startX, width } = panelDrag.current;
+      const direction = target === 'inspector' ? -1 : 1;
+      const value = Math.max(150, Math.min(520, width + (next.clientX - startX) * direction));
+      setPanelWidths((old) => ({ ...old, [target]: value }));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      panelDrag.current = null;
+      setPanelWidths((current) => { localStorage.setItem('iskele-panel-widths', JSON.stringify(current)); return current; });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up, { once: true });
+  };
   const [platforms, setPlatforms] = useState([]);
   const [platformFilter, setPlatformFilter] = useState('all');
   const [commandSearch, setCommandSearch] = useState('');
@@ -1197,6 +1228,21 @@ export default function App() {
     }
   }
 
+  async function runProjectChecks() {
+    if (!active || active.missing) return;
+    let command = active.kind === 'flutter' ? 'flutter test' : '';
+    if (!command) {
+      try {
+        const packageFile = await api(`/api/file?projectId=${encodeURIComponent(active.id)}&path=package.json`);
+        const scripts = JSON.parse(packageFile.content).scripts || {};
+        command = scripts.test ? 'npm test' : scripts.check ? 'npm run check' : scripts.lint ? 'npm run lint' : '';
+      } catch { /* Project does not have a Node package manifest. */ }
+    }
+    if (!command) { showToast('Test komutu bulunamadı · AI’dan proje için test planı iste'); return; }
+    setPage('projects');
+    runCommand({ command, cwd: active.path, label: 'Proje doğrulaması', about: 'Proje testleri' });
+  }
+
   async function configureAi(disconnect = false) {
     setAiError('');
     setAiNotice('');
@@ -1241,13 +1287,14 @@ export default function App() {
   }
 
   function applyAiDraft(content) {
-    if (!studioFilePath) return;
-    if (!window.confirm('AI taslağı açık dosyanın tüm metninin yerini alacak. Taslağı önce editörde inceleyip sonra ayrıca kaydedebilirsin. Devam edeyim mi?')) return;
-    setStudioFileContent(content);
+    if (!active || !studioFilePath || fileLoading) return;
+    if (!window.confirm(`AI taslağı ${studioFilePath} dosyasının tamamını değiştirecek ve diske kaydedecek. Devam edeyim mi?`)) return;
+    setFileLoading(true);
     setFileError('');
-    setPage('studio');
-    setStudioTab('files');
-    showToast('AI taslağı editöre aktarıldı · incele ve kaydet');
+    api('/api/file', { method: 'PUT', body: JSON.stringify({ projectId: active.id, path: studioFilePath, content }) })
+      .then(() => { setStudioFileContent(content); setSavedFileContent(content); setFileConflict(false); setPage('studio'); setStudioTab('files'); showToast('AI değişikliği kaydedildi · şimdi terminalde doğrulayabilirsin'); })
+      .catch((err) => setFileError(err.message))
+      .finally(() => setFileLoading(false));
   }
 
   function useLibraryCommand(item) {
@@ -1433,6 +1480,10 @@ export default function App() {
     cwdCount.set(key, (cwdCount.get(key) || 0) + 1);
   }
   const ordered = [...sessions].sort((a, b) => {
+    if (terminalLayout === 'grid' && terminalOrder.length) {
+      const ai = terminalOrder.indexOf(a.id), bi = terminalOrder.indexOf(b.id);
+      if (ai !== bi) return (ai < 0 ? Number.MAX_SAFE_INTEGER : ai) - (bi < 0 ? Number.MAX_SAFE_INTEGER : bi);
+    }
     if (a.running !== b.running) return a.running ? -1 : 1;
     return b.createdAt - a.createdAt;
   });
@@ -1449,7 +1500,7 @@ export default function App() {
   })).filter((item) => !searchNeedle || item.commands.length || [item.name, item.family, item.summary].join(' ').toLocaleLowerCase('tr').includes(searchNeedle));
 
   return (
-    <div className={`app ${page === 'studio' && focusStudio ? 'studio-focus' : ''} ${Object.entries(collapsed).filter(([, value]) => value).map(([key]) => `panel-${key}-collapsed`).join(' ')}`}>
+    <div className={`app ${page === 'studio' && focusStudio ? 'studio-focus' : ''} ${Object.entries(collapsed).filter(([, value]) => value).map(([key]) => `panel-${key}-collapsed`).join(' ')}`} style={{ '--projects-width': `${panelWidths.projects}px`, '--tree-width': `${panelWidths.tree}px`, '--inspector-width': `${panelWidths.inspector}px` }}>
       <header className="topbar">
         <div className="brand">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1475,6 +1526,7 @@ export default function App() {
       </header>
 
       <aside className="projects">
+        <button type="button" className="resize-handle" aria-label="Projeler paneli genişliğini değiştir" onPointerDown={(event) => beginPanelResize(event, 'projects')} />
         <h2 className="section-label">Projeler <button type="button" className="panel-toggle" onClick={() => setCollapsed((s) => ({ ...s, projects: !s.projects }))}>{collapsed.projects ? 'Aç' : 'Daralt'}</button></h2>
         <div className="pad stack">
           <button type="button" className="btn-primary" disabled={busyPick} onClick={pickFolder}>
@@ -1566,6 +1618,7 @@ export default function App() {
       </aside>
 
       <aside className="tree">
+        <button type="button" className="resize-handle" aria-label="Dosya ağacı genişliğini değiştir" onPointerDown={(event) => beginPanelResize(event, 'tree')} />
         <h2 className="section-label">Dosya ağacı <button type="button" className="panel-toggle" onClick={() => setCollapsed((s) => ({ ...s, tree: !s.tree }))}>{collapsed.tree ? 'Aç' : 'Daralt'}</button></h2>
         <h2 className="section-label">Klasör</h2>
         {active && !active.missing ? (
@@ -1685,6 +1738,7 @@ export default function App() {
           fileConflict={fileConflict}
           onReloadFile={() => openStudioFile(studioFilePath)}
           onSave={saveStudioFile}
+          onRunChecks={runProjectChecks}
           onNewEntry={openCreateEntry}
           createEntryOpen={createEntryOpen}
           setCreateEntryOpen={setCreateEntryOpen}
@@ -1842,6 +1896,7 @@ export default function App() {
               active={session.id === activeTerm}
               className={terminalMaximized === session.id ? 'terminal-maximized' : ''}
               onMaximize={() => setTerminalMaximized(terminalMaximized === session.id ? null : session.id)}
+              onDropSession={reorderTerminals}
               onReady={onReady}
               onInput={(id, data) => send({ type: 'input', id, data })}
               onResize={(id, cols, rows) => send({ type: 'resize', id, cols, rows })}
@@ -1853,6 +1908,7 @@ export default function App() {
       </main>
 
       <aside className="inspector">
+        <button type="button" className="resize-handle left" aria-label="Durum paneli genişliğini değiştir" onPointerDown={(event) => beginPanelResize(event, 'inspector')} />
         <h2 className="section-label">Durum <button type="button" className="panel-toggle" onClick={() => setCollapsed((s) => ({ ...s, inspector: !s.inspector }))}>{collapsed.inspector ? 'Aç' : 'Daralt'}</button></h2>
         {activeSession ? (
           <div className="now">
